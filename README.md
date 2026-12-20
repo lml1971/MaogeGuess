@@ -6,7 +6,7 @@
 
 Windows x64 图形版单文件工具，无需安装 Python。
 
-[下载最新版](https://github.com/lml1971/MaogeGuess/releases) · [茂哥TV 测速工具](https://github.com/lml1971/tv/releases) · [问题反馈](https://github.com/lml1971/MaogeGuess/issues)
+[下载最新版](https://github.com/lml1971/MaogeGuess/releases) · [茂哥TV 测速工具](https://github.com/lml1971/MaogeTV-SpeedTool) · [问题反馈](https://github.com/lml1971/MaogeGuess/issues)
 
 </div>
 
@@ -76,7 +76,7 @@ Windows 下也可以直接双击 `build.bat`。GitHub Actions（`.github/workflo
 
 ## 相关工具
 
-- **茂哥TV 测速工具**：批量测速、死链探测、清晰度实测，同为 Windows 单文件版，见 [lml1971/tv Releases](https://github.com/lml1971/tv/releases)
+- **茂哥TV 测速工具**：批量测速、死链探测、清晰度实测，同为 Windows 单文件版，见 [lml1971/MaogeTV-SpeedTool](https://github.com/lml1971/MaogeTV-SpeedTool)
 - **茂哥点播 & 直播源接口**：[lml1971/tv](https://github.com/lml1971/tv)
 
 ---
