@@ -81,4 +81,10 @@ Windows 下也可以直接双击 `build.bat`。GitHub Actions（`.github/workflo
 
 ---
 
+## 许可证
+
+[MIT](LICENSE) © 2026 lml1971
+
+---
+
 > ⚠️ 仅供学习研究与技术交流，直播源均来自公开网络，不保证稳定性与合法性，请遵守当地法律法规。
