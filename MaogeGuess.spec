@@ -12,7 +12,7 @@ datas = [
     (str(ASSETS / "maoge.png"), "assets"),
 ]
 binaries = []
-hiddenimports = ["scanner.gui", "scanner.seeds", "scanner.ocr"]
+hiddenimports = ["scanner.gui", "scanner.seeds", "scanner.ocr", "scanner.updater"]
 
 # OCR 依赖的第三方包（模型、DLL、数据文件）全部收进来，缺一个运行时就报错。
 for package in ("rapidocr_onnxruntime", "onnxruntime", "cv2", "imageio_ffmpeg",

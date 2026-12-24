@@ -3,6 +3,7 @@
 
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, export, ocr, pipeline, seeds
+from . import __version__, export, ocr, pipeline, seeds, updater
 
 APP_NAME = "茂哥盲猜"
 WELCOME_TEXT = "欢迎使用茂哥影视"
@@ -104,6 +105,12 @@ class App(object):
         self.out_dir = None
         self.scan_started = 0.0
         self.count_job = None
+        self.update_checking = False
+        self.update_window = None
+        self.update_info = None
+        self.update_path = None
+        self.downloading = False
+        self.cancel_download = threading.Event()
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self._drain)
@@ -137,6 +144,9 @@ class App(object):
         welcome.bind("<Leave>", lambda _e: welcome.configure(bg="#e8453c"))
         ttk.Label(header, text="v%s" % __version__,
                   foreground="#6b7280").pack(side="right")
+        self.btn_update = ttk.Button(header, text="检测更新", width=9,
+                                     command=self.check_updates)
+        self.btn_update.pack(side="right", padx=(0, 10))
 
         source = ttk.LabelFrame(
             outer,
@@ -466,6 +476,14 @@ class App(object):
                     self._on_done(payload)
                 elif kind == "error":
                     self._on_error(payload)
+                elif kind == "update_check":
+                    self._on_update_result(payload)
+                elif kind == "update_error":
+                    self._on_update_error(payload)
+                elif kind == "update_progress":
+                    self.on_download_progress(*payload)
+                elif kind == "update_done":
+                    self.on_download_done(*payload)
         except queue.Empty:
             pass
         self.root.after(100, self._drain)
@@ -649,17 +667,213 @@ class App(object):
                      % (self.report.probed, len(self.report.alive), self.report.elapsed))
         messagebox.showinfo("扫描详情", "\n".join(lines))
 
+    # ---------- 检测更新 ----------
+    def check_updates(self):
+        if self.update_checking:
+            return
+        if self.update_window is not None:
+            try:
+                self.update_window.lift()
+                return
+            except tk.TclError:
+                self.update_window = None
+        self.update_checking = True
+        self.btn_update.configure(state="disabled")
+        self.var_status.set("正在检查更新…")
+        threading.Thread(target=self._check_update_worker, daemon=True).start()
+
+    def _check_update_worker(self):
+        try:
+            self.queue.put(("update_check", updater.latest_release_info()))
+        except Exception as exc:  # noqa: BLE001
+            self.queue.put(("update_error", str(exc)))
+
+    def _on_update_result(self, info):
+        self.update_checking = False
+        self.btn_update.configure(state="normal")
+        if info and updater.version_tuple(info["tag"]) > updater.version_tuple(__version__):
+            self.var_status.set("发现新版本 %s，可在线更新" % info["display"])
+            self.show_update_window(info)
+        else:
+            self.var_status.set("已是最新版本 v%s" % __version__)
+            messagebox.showinfo("检查更新", "当前已是最新版本 v%s。" % __version__)
+
+    def _on_update_error(self, message):
+        self.update_checking = False
+        self.btn_update.configure(state="normal")
+        self.var_status.set("检查更新失败，请检查本机网络")
+        messagebox.showwarning(
+            "检查更新失败",
+            "无法获取最新版本信息：\n%s\n\n请检查网络或代理后重试。"
+            % updater.mask_urls(message))
+
+    def show_update_window(self, info):
+        if self.update_window is not None:
+            try:
+                self.update_window.destroy()
+            except tk.TclError:
+                pass
+        self.update_info = info
+        self.update_path = None
+        self.downloading = False
+        self.cancel_download.clear()
+
+        window = tk.Toplevel(self.root)
+        self.update_window = window
+        window.title("发现新版本")
+        window.transient(self.root)
+        window.resizable(False, False)
+        frame = ttk.Frame(window, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text="发现新版本 %s" % info["display"],
+                  font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
+        ttk.Label(frame, text="当前版本 v%s  →  最新版本 %s"
+                              % (__version__, info["display"]),
+                  foreground="#6b7280").pack(anchor="w", pady=(4, 8))
+
+        notes = re.sub(r"\*{0,2}Full Changelog\*{0,2}:?\s*https?://\S+", "",
+                       (info.get("notes") or "").strip())
+        notes = updater.mask_urls(notes).strip()
+        if notes:
+            ttk.Label(frame, text=notes[:400], wraplength=460,
+                      justify="left").pack(anchor="w", pady=(0, 8))
+
+        self.update_progress = ttk.Progressbar(frame, mode="determinate",
+                                               maximum=100, value=0)
+        self.update_progress.pack(fill="x", pady=(4, 4))
+        self.update_speed = tk.StringVar(value="等待开始下载…")
+        ttk.Label(frame, textvariable=self.update_speed,
+                  foreground="#6b7280").pack(anchor="w")
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(12, 0))
+        self.update_action = ttk.Button(buttons, text="开始下载",
+                                        command=self.start_update_download)
+        self.update_action.pack(side="left")
+        ttk.Button(buttons, text="关闭", command=self.close_update_window).pack(
+            side="left", padx=8)
+        window.protocol("WM_DELETE_WINDOW", self.close_update_window)
+        window.update_idletasks()
+        x = self.root.winfo_rootx() + max(
+            0, (self.root.winfo_width() - window.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + max(
+            0, (self.root.winfo_height() - window.winfo_height()) // 3)
+        window.geometry("+%d+%d" % (x, y))
+
+    def close_update_window(self):
+        if self.downloading:
+            self.cancel_download.set()
+        self.downloading = False
+        if self.update_window is not None:
+            try:
+                self.update_window.destroy()
+            except tk.TclError:
+                pass
+        self.update_window = None
+
+    def start_update_download(self):
+        if self.downloading or not self.update_info or self.update_window is None:
+            return
+        self.downloading = True
+        self.cancel_download.clear()
+        self.update_path = None
+        self.update_action.configure(state="disabled", text="正在下载…")
+        self.update_progress.configure(value=0)
+        self.update_speed.set("正在连接下载通道…")
+        dest = os.path.join(updater.user_data_dir(), "updates",
+                            "MaogeGuess-%s.exe" % self.update_info["tag"])
+        threading.Thread(target=self._download_update_worker,
+                         args=(self.update_info["url"], dest), daemon=True).start()
+
+    def _download_update_worker(self, url, dest):
+        def report(done, total, speed):
+            self.queue.put(("update_progress", (done, total, speed)))
+
+        try:
+            updater.download_with_accel(url, dest, on_progress=report,
+                                        cancel=self.cancel_download)
+            self.queue.put(("update_done", (dest, "")))
+        except Exception as exc:  # noqa: BLE001
+            self.queue.put(("update_done", ("", str(exc))))
+
+    def on_download_progress(self, done, total, speed):
+        if self.update_window is None:
+            return
+        mb = 1024.0 * 1024.0
+        if total > 0:
+            percent = done * 100.0 / total
+            self.update_progress.configure(value=percent)
+            self.update_speed.set("%.1f%% · %.1f/%.1f MB · %.1f MB/s"
+                                  % (percent, done / mb, total / mb, speed / mb))
+        else:
+            self.update_speed.set("已下载 %.1f MB · %.1f MB/s" % (done / mb, speed / mb))
+
+    def on_download_done(self, path, error):
+        self.downloading = False
+        if self.update_window is None:
+            return
+        self.update_action.configure(state="normal")
+        if error:
+            if error == "已取消下载":
+                self.update_speed.set("已取消下载")
+            else:
+                self.update_speed.set("下载失败：%s" % updater.mask_urls(error))
+            self.update_action.configure(text="重试下载",
+                                         command=self.start_update_download)
+            return
+        self.update_path = path
+        self.update_action.configure(text="重启并安装", command=self.install_update)
+        self.update_speed.set("下载完成，点击「重启并安装」完成更新")
+
+    def install_update(self):
+        path = self.update_path
+        if not path or not os.path.isfile(path):
+            messagebox.showerror("安装失败", "更新文件不存在，请重新下载。")
+            return
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("请先停止扫描", "扫描仍在进行，请停止后再安装更新。")
+            return
+        if not (getattr(sys, "frozen", False) and sys.platform == "win32"):
+            folder = os.path.dirname(path)
+            try:
+                if sys.platform == "win32":
+                    os.startfile(folder)  # noqa: S606
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", folder])
+                else:
+                    subprocess.Popen(["xdg-open", folder])
+            except Exception:  # noqa: BLE001
+                pass
+            messagebox.showinfo("更新已下载", "当前为开发/非 Windows 环境，请手动替换运行。")
+            return
+        try:
+            exe = updater.replace_running_exe(path)
+        except OSError as exc:
+            messagebox.showerror(
+                "安装失败",
+                "替换程序文件失败：%s\n\n请把工具放到有写入权限的目录后重试。" % exc)
+            return
+        try:
+            subprocess.Popen([exe], close_fds=True)
+        except OSError as exc:
+            messagebox.showerror("启动失败",
+                                 "新版本已安装，但启动失败：%s\n请手动打开。" % exc)
+        self._on_close()
+
     # ---------- 关闭 ----------
     def _on_close(self):
         if self.worker and self.worker.is_alive():
             if not messagebox.askyesno("退出", "扫描仍在进行，确定退出吗？"):
                 return
             self.stop_event.set()
+        self.cancel_download.set()
         self.root.destroy()
 
 
 def run_gui():
     _enable_dpi()
+    updater.cleanup_old_exe()
     root = tk.Tk()
     try:
         style = ttk.Style()
